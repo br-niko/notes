@@ -19,6 +19,14 @@
     }
   }
 
+  function saveDeletedNotes(deleted) {
+    try {
+      localStorage.setItem(DELETED_KEY, JSON.stringify(deleted));
+    } catch (e) {
+      console.warn('Erro ao salvar notas apagadas localmente:', e);
+    }
+  }
+
   function markNoteDeleted(id, title) {
     const deleted = getDeletedNotes();
     const safeTitle = (title || 'note').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_') + '.md';
@@ -26,7 +34,7 @@
       deleted_at: Date.now(),
       filename: safeTitle,
     };
-    localStorage.setItem(DELETED_KEY, JSON.stringify(deleted));
+    saveDeletedNotes(deleted);
   }
 
 
@@ -39,6 +47,7 @@
     searchQuery: '',
     viewMode: 'reading', // 'reading' | 'edit'
     isSyncing: false,
+    syncQueued: false,
     syncError: null,
     lastSyncTime: null,
   };
@@ -312,22 +321,28 @@
   function loadNotes() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
+      if (raw !== null) {
         state.notes = JSON.parse(raw);
-        // Higieniza tags de notas salvas anteriormente, recalculando com as novas regras
+        const deleted = getDeletedNotes();
         if (Array.isArray(state.notes)) {
-          for (const note of state.notes) {
+          state.notes = state.notes.filter(note => {
+            const item = deleted[note.id];
+            if (item) {
+              const noteTime = new Date(note.updated_at || note.created_at || 0).getTime();
+              if ((item.deleted_at || 0) >= noteTime) {
+                return false;
+              }
+            }
             note.tags = extractTags(note.body || note.content || "");
-          }
+            return true;
+          });
         }
+      } else {
+        createInitialNote();
       }
     } catch (e) {
       console.warn('Erro ao carregar notas:', e);
       state.notes = [];
-    }
-
-    if (!Array.isArray(state.notes) || state.notes.length === 0) {
-      createInitialNote();
     }
   }
 
@@ -403,6 +418,10 @@
 
   function confirmDeleteCurrentNote() {
     if (!state.selectedId) return;
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
     const idToDelete = state.selectedId;
     const note = state.notes.find(n => n.id === idToDelete);
     markNoteDeleted(idToDelete, note ? note.title : '');
@@ -456,6 +475,7 @@
   function throttledSync(showFeedback = false) {
     const now = Date.now();
     if (!showFeedback && (now - lastSyncTimeMs < 60000 || state.isSyncing)) {
+      if (state.isSyncing) state.syncQueued = true;
       return;
     }
     lastSyncTimeMs = now;
@@ -472,6 +492,12 @@
       if (showFeedback) {
         showSettingsStatus('Token do GitHub não configurado. Adicione-o acima.', 'error');
       }
+      return;
+    }
+
+    if (state.isSyncing) {
+      state.syncQueued = true;
+      if (showFeedback) showSettingsStatus('Sincronização já em andamento...', '');
       return;
     }
 
@@ -508,6 +534,9 @@
       // 2. Se já existe, baixa e faz o merge bidirecional
       let mergedNotes = [...state.notes];
       let gistData = null;
+      const remoteFileKeys = new Set();
+      let deleted = getDeletedNotes();
+
       if (gistId) {
         const getRes = await fetch(`https://api.github.com/gists/${gistId}`, {
           headers: {
@@ -518,20 +547,60 @@
 
         await checkGitHubResponse(getRes, 'Erro ao consultar Gist');
         gistData = await getRes.json();
+        if (gistData.files) {
+          Object.keys(gistData.files).forEach(k => remoteFileKeys.add(k));
+        }
+
+        // 2a. Sincroniza registro compartilhado de exclusões (scrapbook-notes-deleted.json)
+        if (gistData.files && gistData.files['scrapbook-notes-deleted.json'] && gistData.files['scrapbook-notes-deleted.json'].content) {
+          try {
+            const remoteDeleted = JSON.parse(gistData.files['scrapbook-notes-deleted.json'].content);
+            if (remoteDeleted && typeof remoteDeleted === 'object') {
+              for (const id in remoteDeleted) {
+                const rItem = remoteDeleted[id];
+                const lItem = deleted[id];
+                if (!lItem || (rItem.deleted_at || 0) > (lItem.deleted_at || 0)) {
+                  deleted[id] = rItem;
+                }
+              }
+            }
+          } catch (e) {
+            console.warn('Erro ao decodificar scrapbook-notes-deleted.json remoto:', e);
+          }
+        }
+
+        // Limpa registros de exclusão com mais de 60 dias para manter o JSON compacto
+        const SIXTY_DAYS = 60 * 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        for (const id in deleted) {
+          if (now - (deleted[id].deleted_at || 0) > SIXTY_DAYS) {
+            delete deleted[id];
+          }
+        }
+        saveDeletedNotes(deleted);
+
+        // 2b. Mescla notas locais e remotas
         if (gistData.files && gistData.files['mailspring-notes.json']) {
           try {
             const remoteNotes = JSON.parse(gistData.files['mailspring-notes.json'].content);
-            mergedNotes = mergeNotes(state.notes, remoteNotes);
+            if (Array.isArray(remoteNotes)) {
+              mergedNotes = mergeNotes(state.notes, remoteNotes, deleted);
+            }
           } catch (err) {
             console.warn('Erro ao decodificar JSON remoto:', err);
           }
+        } else {
+          mergedNotes = mergeNotes(state.notes, [], deleted);
         }
       }
 
-      // 3. Monta o payload de envio (mailspring-notes.json + .md para cada nota com conteudo)
+      // 3. Monta o payload de envio (mailspring-notes.json + scrapbook-notes-deleted.json + .md para notas ativas)
       const filesPayload = {
         'mailspring-notes.json': {
           content: JSON.stringify(mergedNotes, null, 2),
+        },
+        'scrapbook-notes-deleted.json': {
+          content: JSON.stringify(deleted, null, 2),
         },
       };
 
@@ -543,6 +612,22 @@
           filesPayload[safeTitle] = {
             content: text,
           };
+        }
+      }
+
+      // Remove do Gist arquivos .md de notas deletadas (apenas se existirem no Gist remoto para evitar erro 422)
+      for (const id in deleted) {
+        const item = deleted[id];
+        if (
+          item &&
+          item.filename &&
+          remoteFileKeys.has(item.filename) &&
+          !mergedNotes.some(n => {
+            const fn = (n.title || 'note').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_') + '.md';
+            return fn === item.filename;
+          })
+        ) {
+          filesPayload[item.filename] = null;
         }
       }
 
@@ -588,7 +673,15 @@
       }
 
       // Atualiza estado local com as notas mescladas
-      state.notes = mergedNotes;
+      // Re-valida contra deleted para proteger contra exclusão ocorrida durante o envio
+      const latestDeleted = getDeletedNotes();
+      state.notes = mergedNotes.filter(n => {
+        const item = latestDeleted[n.id];
+        if (!item) return true;
+        const nTime = new Date(n.updated_at || n.created_at || 0).getTime();
+        return nTime > (item.deleted_at || 0);
+      });
+
       // NUNCA seleciona automaticamente uma nota se o usuário estiver na lista!
       if (state.selectedId && !state.notes.some(n => n.id === state.selectedId)) {
         state.selectedId = null;
@@ -596,7 +689,6 @@
       }
       saveNotes(false);
 
-      state.isSyncing = false;
       state.lastSyncTime = formatSyncTime();
       updateSyncStatus(`sync: ${state.lastSyncTime}`, true);
       if (showFeedback) {
@@ -610,7 +702,6 @@
       }
     } catch (err) {
       console.error('Falha de sincronização:', err);
-      state.isSyncing = false;
       state.syncError = err.message || 'Erro de conexão';
       if (state.syncError.includes("Rate Limit") || state.syncError.includes("rate limit")) {
         updateSyncStatus('limite github');
@@ -623,23 +714,36 @@
       if (showFeedback) {
         showSettingsStatus(`Falha: ${state.syncError}`, 'error');
       }
+    } finally {
+      state.isSyncing = false;
+      if (state.syncQueued) {
+        state.syncQueued = false;
+        setTimeout(() => syncWithGitHub(false), 200);
+      }
     }
   }
 
-  // Merge bidirecional baseado no timestamp mais recente de cada nota
-  function mergeNotes(localNotes, remoteNotes) {
-    const deleted = getDeletedNotes();
+  // Merge bidirecional baseado no timestamp mais recente de cada nota e respeitando deletedNotes
+  function mergeNotes(localNotes, remoteNotes, deletedNotes = null) {
+    const deleted = deletedNotes || getDeletedNotes();
     const map = new Map();
 
+    const isDeleted = (id, timeMs) => {
+      const item = deleted[id];
+      if (!item) return false;
+      return (item.deleted_at || 0) >= timeMs;
+    };
+
     for (const n of localNotes) {
-      if (!deleted[n.id]) {
+      const nTime = new Date(n.updated_at || n.created_at || 0).getTime();
+      if (!isDeleted(n.id, nTime)) {
         map.set(n.id, n);
       }
     }
 
     for (const r of remoteNotes) {
-      // Se a nota foi excluida localmente, nao ressuscita!
-      if (deleted[r.id]) {
+      const rTime = new Date(r.updated_at || r.created_at || 0).getTime();
+      if (isDeleted(r.id, rTime)) {
         continue;
       }
 
@@ -649,7 +753,6 @@
       } else {
         const l = map.get(r.id);
         const lTime = new Date(l.updated_at || l.created_at || 0).getTime();
-        const rTime = new Date(r.updated_at || r.created_at || 0).getTime();
         if (rTime > lTime) {
           map.set(r.id, r);
         }
