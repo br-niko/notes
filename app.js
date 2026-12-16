@@ -27,12 +27,19 @@
     }
   }
 
+  function safeNoteFilename(title) {
+    const base = (title || 'note')
+      .replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+    return (base || 'note') + '.md';
+  }
+
   function markNoteDeleted(id, title) {
     const deleted = getDeletedNotes();
-    const safeTitle = (title || 'note').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_') + '.md';
     deleted[id] = {
       deleted_at: Date.now(),
-      filename: safeTitle,
+      filename: safeNoteFilename(title),
     };
     saveDeletedNotes(deleted);
   }
@@ -53,6 +60,11 @@
   };
 
   let autoSyncTimer = null;
+  let cooldownTimer = null;
+  let hasPendingLocalChanges = false;
+  const PASSIVE_SYNC_COOLDOWN_MS = 60 * 1000;
+  const EDIT_SYNC_COOLDOWN_MS = 10 * 1000;
+  const EDIT_DEBOUNCE_MS = 4000;
 
   // --- DOM ELEMENTS ---
   const dom = {
@@ -422,6 +434,10 @@
       clearTimeout(autoSyncTimer);
       autoSyncTimer = null;
     }
+    if (cooldownTimer) {
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+    }
     const idToDelete = state.selectedId;
     const note = state.notes.find(n => n.id === idToDelete);
     markNoteDeleted(idToDelete, note ? note.title : '');
@@ -433,6 +449,7 @@
     renderNotesList();
     showListView();
     // Sincroniza imediatamente com o Gist para persistir a exclusao remota
+    hasPendingLocalChanges = true;
     syncWithGitHub(false);
   }
 
@@ -468,18 +485,67 @@
     }
 
     const errData = await res.json().catch(() => ({}));
-    const msg = errData.message || res.statusText || "Erro desconhecido";
+    let msg = errData.message || res.statusText || "Erro desconhecido";
+    if (Array.isArray(errData.errors) && errData.errors.length > 0) {
+      const details = errData.errors
+        .map(e => `${e.field || ''} ${e.code || ''} ${e.message || ''}`.trim())
+        .filter(Boolean)
+        .join('; ');
+      if (details) msg += ` - ${details}`;
+    }
     throw new Error(`${actionName} (${res.status}: ${msg})`);
   }
 
-  function throttledSync(showFeedback = false) {
-    const now = Date.now();
-    if (!showFeedback && (now - lastSyncTimeMs < 60000 || state.isSyncing)) {
-      if (state.isSyncing) state.syncQueued = true;
+  async function readGistFileContent(file, token) {
+    if (!file) return null;
+    if (file.truncated && file.raw_url) {
+      const res = await fetch(file.raw_url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      await checkGitHubResponse(res, 'Erro ao baixar arquivo completo do Gist');
+      return await res.text();
+    }
+    return typeof file.content === 'string' ? file.content : null;
+  }
+
+  function triggerDirtySync() {
+    const cfg = getConfig();
+    if (!cfg.githubToken || !cfg.githubToken.trim()) return;
+    if (state.isSyncing) {
+      state.syncQueued = true;
       return;
     }
-    lastSyncTimeMs = now;
-    syncWithGitHub(showFeedback);
+    const elapsed = Date.now() - lastSyncTimeMs;
+    if (elapsed < EDIT_SYNC_COOLDOWN_MS) {
+      const waitMs = Math.max(500, EDIT_SYNC_COOLDOWN_MS - elapsed);
+      if (cooldownTimer) clearTimeout(cooldownTimer);
+      cooldownTimer = setTimeout(() => {
+        cooldownTimer = null;
+        if (hasPendingLocalChanges) {
+          triggerDirtySync();
+        }
+      }, waitMs);
+      return;
+    }
+    syncWithGitHub(false);
+  }
+
+  function throttledSync(showFeedback = false) {
+    if (showFeedback) {
+      syncWithGitHub(true);
+      return;
+    }
+    if (hasPendingLocalChanges) {
+      triggerDirtySync();
+      return;
+    }
+    const now = Date.now();
+    if (state.isSyncing || now - lastSyncTimeMs < PASSIVE_SYNC_COOLDOWN_MS) {
+      return;
+    }
+    syncWithGitHub(false);
   }
 
   // --- GITHUB SYNC (COMPATÍVEL COM MAILSPRING SCRAPBOOK) ---
@@ -501,10 +567,18 @@
       return;
     }
 
+    if (cooldownTimer) {
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+    }
+
     state.isSyncing = true;
     state.syncError = null;
+    lastSyncTimeMs = Date.now();
     updateSyncStatus('sincronizando...');
     if (showFeedback) showSettingsStatus('Conectando ao GitHub...', '');
+
+    let hitRateLimit = false;
 
     try {
       let gistId = cfg.gistId ? cfg.gistId.trim() : null;
@@ -517,22 +591,21 @@
             Accept: 'application/vnd.github+json',
           },
         });
-        if (listRes.ok) {
-          const gists = await listRes.json();
-          const found = gists.find(
-            g => g.description === 'Mailspring Scrapbook Notes Vault' ||
-                 (g.files && g.files['mailspring-notes.json'])
-          );
-          if (found) {
-            gistId = found.id;
-            setConfig({ gistId });
-            dom.inputGistId.value = gistId;
-          }
+        await checkGitHubResponse(listRes, 'Erro ao listar Gists');
+        const gists = await listRes.json();
+        const found = gists.find(
+          g => g.description === 'Mailspring Scrapbook Notes Vault' ||
+               (g.files && g.files['mailspring-notes.json'])
+        );
+        if (found) {
+          gistId = found.id;
+          setConfig({ gistId });
+          dom.inputGistId.value = gistId;
         }
       }
 
       // 2. Se já existe, baixa e faz o merge bidirecional
-      let mergedNotes = [...state.notes];
+      let mergedNotes = mergeNotes(state.notes, [], getDeletedNotes());
       let gistData = null;
       const remoteFileKeys = new Set();
       let deleted = getDeletedNotes();
@@ -552,9 +625,14 @@
         }
 
         // 2a. Sincroniza registro compartilhado de exclusões (scrapbook-notes-deleted.json)
-        if (gistData.files && gistData.files['scrapbook-notes-deleted.json'] && gistData.files['scrapbook-notes-deleted.json'].content) {
+        deleted = getDeletedNotes();
+        const deletedContent = await readGistFileContent(
+          gistData.files && gistData.files['scrapbook-notes-deleted.json'],
+          token
+        );
+        if (deletedContent) {
           try {
-            const remoteDeleted = JSON.parse(gistData.files['scrapbook-notes-deleted.json'].content);
+            const remoteDeleted = JSON.parse(deletedContent);
             if (remoteDeleted && typeof remoteDeleted === 'object') {
               for (const id in remoteDeleted) {
                 const rItem = remoteDeleted[id];
@@ -580,19 +658,29 @@
         saveDeletedNotes(deleted);
 
         // 2b. Mescla notas locais e remotas
-        if (gistData.files && gistData.files['mailspring-notes.json']) {
+        const notesContent = await readGistFileContent(
+          gistData.files && gistData.files['mailspring-notes.json'],
+          token
+        );
+        if (notesContent) {
           try {
-            const remoteNotes = JSON.parse(gistData.files['mailspring-notes.json'].content);
+            const remoteNotes = JSON.parse(notesContent);
             if (Array.isArray(remoteNotes)) {
               mergedNotes = mergeNotes(state.notes, remoteNotes, deleted);
+            } else {
+              mergedNotes = mergeNotes(state.notes, [], deleted);
             }
           } catch (err) {
             console.warn('Erro ao decodificar JSON remoto:', err);
+            mergedNotes = mergeNotes(state.notes, [], deleted);
           }
         } else {
           mergedNotes = mergeNotes(state.notes, [], deleted);
         }
       }
+
+      // Alteracoes ate aqui ja estao no payload; novas edicoes durante o PATCH reativam a flag
+      hasPendingLocalChanges = false;
 
       // 3. Monta o payload de envio (mailspring-notes.json + scrapbook-notes-deleted.json + .md para notas ativas)
       const filesPayload = {
@@ -604,11 +692,13 @@
         },
       };
 
+      const activeFilenames = new Set();
       for (const note of mergedNotes.slice(0, 30)) {
         const text = (note.body || note.content || '').trim();
         // O GitHub Gists rejeita com 422 se um arquivo tiver conteudo vazio
         if (text) {
-          const safeTitle = (note.title || 'note').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_') + '.md';
+          const safeTitle = safeNoteFilename(note.title);
+          activeFilenames.add(safeTitle);
           filesPayload[safeTitle] = {
             content: text,
           };
@@ -621,11 +711,10 @@
         if (
           item &&
           item.filename &&
+          item.filename !== 'mailspring-notes.json' &&
+          item.filename !== 'scrapbook-notes-deleted.json' &&
           remoteFileKeys.has(item.filename) &&
-          !mergedNotes.some(n => {
-            const fn = (n.title || 'note').replace(/[^a-zA-Z0-9_\u00C0-\u017F-]/g, '_') + '.md';
-            return fn === item.filename;
-          })
+          !activeFilenames.has(item.filename)
         ) {
           filesPayload[item.filename] = null;
         }
@@ -662,25 +751,16 @@
           }),
         });
 
-        if (!createRes.ok) {
-          throw new Error(`Erro ao criar Gist (${createRes.status})`);
-        }
-
+        await checkGitHubResponse(createRes, 'Erro ao criar Gist');
         const created = await createRes.json();
         gistId = created.id;
         setConfig({ gistId });
         dom.inputGistId.value = gistId;
       }
 
-      // Atualiza estado local com as notas mescladas
-      // Re-valida contra deleted para proteger contra exclusão ocorrida durante o envio
+      // Re-mescla com estado local atual e deleted para preservar edicoes/criacoes/exclusoes durante o envio
       const latestDeleted = getDeletedNotes();
-      state.notes = mergedNotes.filter(n => {
-        const item = latestDeleted[n.id];
-        if (!item) return true;
-        const nTime = new Date(n.updated_at || n.created_at || 0).getTime();
-        return nTime > (item.deleted_at || 0);
-      });
+      state.notes = mergeNotes(state.notes, mergedNotes, latestDeleted);
 
       // NUNCA seleciona automaticamente uma nota se o usuário estiver na lista!
       if (state.selectedId && !state.notes.some(n => n.id === state.selectedId)) {
@@ -690,20 +770,24 @@
       saveNotes(false);
 
       state.lastSyncTime = formatSyncTime();
+      lastSyncTimeMs = Date.now();
       updateSyncStatus(`sync: ${state.lastSyncTime}`, true);
       if (showFeedback) {
         showSettingsStatus('Notas sincronizadas com sucesso com o GitHub!', 'success');
       }
       render();
       if (state.currentView === 'detail' && state.selectedId) {
-        showDetailView();
+        if (dom.viewDetail.classList.contains('hidden')) {
+          showDetailView();
+        }
       } else {
         showListView();
       }
     } catch (err) {
       console.error('Falha de sincronização:', err);
       state.syncError = err.message || 'Erro de conexão';
-      if (state.syncError.includes("Rate Limit") || state.syncError.includes("rate limit")) {
+      hitRateLimit = /rate limit/i.test(state.syncError);
+      if (hitRateLimit) {
         updateSyncStatus('limite github');
       } else {
         updateSyncStatus('erro no sync');
@@ -716,9 +800,11 @@
       }
     } finally {
       state.isSyncing = false;
-      if (state.syncQueued) {
+      if (!hitRateLimit && (state.syncQueued || hasPendingLocalChanges)) {
         state.syncQueued = false;
-        setTimeout(() => syncWithGitHub(false), 200);
+        setTimeout(() => triggerDirtySync(), 300);
+      } else {
+        state.syncQueued = false;
       }
     }
   }
@@ -768,13 +854,15 @@
   }
 
   function scheduleAutoSync() {
+    hasPendingLocalChanges = true;
     const cfg = getConfig();
     if (!cfg.githubToken) return;
 
     if (autoSyncTimer) clearTimeout(autoSyncTimer);
     autoSyncTimer = setTimeout(() => {
-      throttledSync(false);
-    }, 10000);
+      autoSyncTimer = null;
+      triggerDirtySync();
+    }, EDIT_DEBOUNCE_MS);
   }
 
   function updateSyncStatus(text, isSynced = false) {
@@ -982,7 +1070,11 @@
       dom.formatToolbar.classList.remove('hidden');
       dom.readingPane.classList.add('hidden');
       dom.editPane.classList.remove('hidden');
-      dom.noteTextarea.value = noteContent;
+      if (document.activeElement !== dom.noteTextarea || dom.noteTextarea.value !== noteContent) {
+        if (document.activeElement !== dom.noteTextarea) {
+          dom.noteTextarea.value = noteContent;
+        }
+      }
     } else {
       dom.formatToolbar.classList.add('hidden');
       dom.readingPane.classList.remove('hidden');
@@ -1292,9 +1384,18 @@
 
     // Sincronizar com protecao de limite ao focar ou retornar para a aba/tela do e-ink
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) throttledSync(false);
+      if (!document.hidden) {
+        throttledSync(false);
+      } else if (hasPendingLocalChanges && !state.isSyncing) {
+        syncWithGitHub(false);
+      }
     });
     window.addEventListener("focus", () => throttledSync(false));
+    window.addEventListener("pagehide", () => {
+      if (hasPendingLocalChanges && !state.isSyncing) {
+        syncWithGitHub(false);
+      }
+    });
 
     // Register Service Worker for offline PWA
     if ('serviceWorker' in navigator) {
