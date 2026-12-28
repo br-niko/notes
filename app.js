@@ -79,6 +79,7 @@
     btnNewNote: document.getElementById('btn-new-note'),
     listHeaderActions: document.getElementById('list-header-actions'),
     detailHeaderActions: document.getElementById('detail-header-actions'),
+    listStickyControls: document.getElementById('list-sticky-controls'),
     btnToggleSearch: document.getElementById('btn-toggle-search'),
     btnSync: document.getElementById('btn-sync'),
     btnSettings: document.getElementById('btn-settings'),
@@ -983,6 +984,7 @@
     allChip.onclick = () => {
       state.filterTag = null;
       render();
+      window.scrollTo(0, 0);
     };
     dom.tagsBar.appendChild(allChip);
 
@@ -994,6 +996,7 @@
       chip.onclick = () => {
         state.filterTag = state.filterTag === tag ? null : tag;
         render();
+        window.scrollTo(0, 0);
       };
       dom.tagsBar.appendChild(chip);
     }
@@ -1333,6 +1336,7 @@
     dom.btnNewNote.classList.remove('hidden');
     if (dom.listHeaderActions) dom.listHeaderActions.classList.remove('hidden');
     if (dom.detailHeaderActions) dom.detailHeaderActions.classList.add('hidden');
+    if (dom.listStickyControls) dom.listStickyControls.classList.remove('hidden');
     if (dom.appTitle) dom.appTitle.textContent = 'notas';
   }
 
@@ -1345,6 +1349,7 @@
     dom.btnNewNote.classList.add('hidden');
     if (dom.listHeaderActions) dom.listHeaderActions.classList.add('hidden');
     if (dom.detailHeaderActions) dom.detailHeaderActions.classList.remove('hidden');
+    if (dom.listStickyControls) dom.listStickyControls.classList.add('hidden');
     if (dom.appTitle) dom.appTitle.textContent = 'notas';
     renderNoteDetail();
     if (dom.readingPane) dom.readingPane.scrollTop = 0;

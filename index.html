@@ -9,7 +9,7 @@
       location.replace(location.pathname + '/' + location.search + location.hash);
     }
   </script>
-  <link rel="manifest" href="manifest.json?v=18">
+  <link rel="manifest" href="manifest.json?v=19">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
@@ -20,12 +20,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=18">
+  <link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
   <div id="app" class="container">
-    <!-- HEADER -->
-    <header class="header">
+    <!-- STICKY TOP -->
+    <div class="sticky-top">
+      <!-- HEADER -->
+      <header class="header">
       <div class="header-meta-line">
         <span id="app-title" class="meta-title">notas</span>
         <span id="sync-status" class="meta-sync">offline</span>
@@ -66,12 +68,10 @@
           </button>
         </div>
       </div>
-    </header>
+      </header>
 
-    <!-- MAIN WORKSPACE -->
-    <main class="main-workspace">
-      <!-- 1. LIST VIEW -->
-      <section id="view-list" class="view-panel view-list">
+      <!-- LIST-ONLY STICKY CONTROLS -->
+      <div id="list-sticky-controls" class="list-sticky-controls">
         <!-- SEARCH ROW (Toggleable) -->
         <div id="search-row" class="search-row hidden">
           <input type="text" id="search-input" class="search-input" placeholder="Buscar notas ou tags..." autocomplete="off">
@@ -82,7 +82,13 @@
         <div id="tags-bar" class="tags-bar">
           <!-- Filled dynamically -->
         </div>
+      </div>
+    </div>
 
+    <!-- MAIN WORKSPACE -->
+    <main class="main-workspace">
+      <!-- 1. LIST VIEW -->
+      <section id="view-list" class="view-panel view-list">
         <!-- NOTES LIST CONTAINER -->
         <div id="notes-list" class="notes-list">
           <!-- Filled dynamically -->
@@ -190,6 +196,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=18"></script>
+  <script src="app.js?v=19"></script>
 </body>
 </html>
