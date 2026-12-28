@@ -122,6 +122,12 @@ html, body {
   flex: 1;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* BOTÕES ESTILO E-INK */
 .btn {
   background: var(--bg);
@@ -177,6 +183,7 @@ html, body {
   display: flex;
   gap: 6px;
   margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .search-input {
@@ -331,18 +338,8 @@ html, body {
 .view-detail {
   border: none;
   border-radius: 0;
-  padding: 4px 2px;
+  padding: 0 2px;
   background: var(--bg);
-}
-
-.detail-header {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  border-bottom: var(--border-w) solid var(--border);
-  padding-bottom: 8px;
-  margin-bottom: 8px;
 }
 
 .note-title-input {
@@ -372,7 +369,7 @@ html, body {
 .view-mode-group .btn {
   border: none;
   border-radius: 0;
-  min-height: 30px;
+  min-height: 34px;
   font-size: 13px;
   padding: 3px 8px;
 }
@@ -409,6 +406,10 @@ html, body {
   flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 8px;
+}
+
+.note-tags-row:empty {
+  display: none;
 }
 
 /* READING PANE (MARKDOWN RENDERED) */

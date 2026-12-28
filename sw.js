@@ -1,4 +1,4 @@
-const CACHE_NAME = 'eink-notes-v16';
+const CACHE_NAME = 'eink-notes-v17';
 const ASSETS = [
   './',
   './index.html',

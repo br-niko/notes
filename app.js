@@ -72,6 +72,8 @@
     syncStatus: document.getElementById('sync-status'),
     btnBackToList: document.getElementById('btn-back-to-list'),
     btnNewNote: document.getElementById('btn-new-note'),
+    listHeaderActions: document.getElementById('list-header-actions'),
+    detailHeaderActions: document.getElementById('detail-header-actions'),
     btnToggleSearch: document.getElementById('btn-toggle-search'),
     btnSync: document.getElementById('btn-sync'),
     btnSettings: document.getElementById('btn-settings'),
@@ -1050,6 +1052,7 @@
 
     if (!note || state.currentView !== 'detail') {
       dom.viewDetail.classList.add('hidden');
+      if (dom.detailHeaderActions) dom.detailHeaderActions.classList.add('hidden');
       return;
     }
 
@@ -1192,6 +1195,9 @@
     dom.viewList.classList.remove('hidden');
     dom.viewDetail.classList.add('hidden');
     dom.btnBackToList.classList.add('hidden');
+    dom.btnNewNote.classList.remove('hidden');
+    if (dom.listHeaderActions) dom.listHeaderActions.classList.remove('hidden');
+    if (dom.detailHeaderActions) dom.detailHeaderActions.classList.add('hidden');
     if (dom.appTitle) dom.appTitle.textContent = 'notas';
   }
 
@@ -1200,6 +1206,9 @@
     dom.viewList.classList.add('hidden');
     dom.viewDetail.classList.remove('hidden');
     dom.btnBackToList.classList.remove('hidden');
+    dom.btnNewNote.classList.add('hidden');
+    if (dom.listHeaderActions) dom.listHeaderActions.classList.add('hidden');
+    if (dom.detailHeaderActions) dom.detailHeaderActions.classList.remove('hidden');
     if (dom.appTitle) dom.appTitle.textContent = 'notas';
     renderNoteDetail();
     if (dom.readingPane) dom.readingPane.scrollTop = 0;
