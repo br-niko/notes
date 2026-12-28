@@ -49,6 +49,8 @@
   let state = {
     notes: [],
     selectedId: null,
+    actionNoteId: null,
+    pendingDeleteId: null,
     currentView: 'list', // 'list' | 'detail'
     filterTag: null,
     searchQuery: '',
@@ -65,6 +67,9 @@
   const PASSIVE_SYNC_COOLDOWN_MS = 60 * 1000;
   const EDIT_SYNC_COOLDOWN_MS = 10 * 1000;
   const EDIT_DEBOUNCE_MS = 4000;
+  const LONG_PRESS_MS = 500;
+  const LONG_PRESS_MOVE_THRESHOLD = 10;
+  let lastLongPressTime = 0;
 
   // --- DOM ELEMENTS ---
   const dom = {
@@ -412,10 +417,13 @@
     }, 50);
   }
 
-  function openDeleteModal() {
-    if (!state.selectedId) return;
-    const note = state.notes.find(n => n.id === state.selectedId);
-    const title = note && note.title ? note.title : 'esta nota';
+  function openDeleteModal(noteId) {
+    const targetId = typeof noteId === 'string' ? noteId : state.selectedId;
+    if (!targetId) return;
+    const note = state.notes.find(n => n.id === targetId);
+    if (!note) return;
+    state.pendingDeleteId = targetId;
+    const title = note.title ? note.title : 'esta nota';
     if (dom.deleteModalMsg) {
       dom.deleteModalMsg.textContent = `Deseja realmente excluir a nota "${title}"?`;
     }
@@ -425,13 +433,18 @@
   }
 
   function closeDeleteModal() {
+    state.pendingDeleteId = null;
     if (dom.modalDelete) {
       dom.modalDelete.classList.add('hidden');
     }
+    if (state.actionNoteId) {
+      setCardAction(null);
+    }
   }
 
-  function confirmDeleteCurrentNote() {
-    if (!state.selectedId) return;
+  function confirmDeleteNote() {
+    const idToDelete = state.pendingDeleteId || state.selectedId;
+    if (!idToDelete) return;
     if (autoSyncTimer) {
       clearTimeout(autoSyncTimer);
       autoSyncTimer = null;
@@ -440,16 +453,22 @@
       clearTimeout(cooldownTimer);
       cooldownTimer = null;
     }
-    const idToDelete = state.selectedId;
     const note = state.notes.find(n => n.id === idToDelete);
     markNoteDeleted(idToDelete, note ? note.title : '');
     state.notes = state.notes.filter(n => n.id !== idToDelete);
-    state.selectedId = null;
+    const deletedSelected = state.selectedId === idToDelete;
+    if (deletedSelected) {
+      state.selectedId = null;
+    }
+    state.actionNoteId = null;
+    state.pendingDeleteId = null;
     closeDeleteModal();
     saveNotes(false);
     renderTagsBar();
     renderNotesList();
-    showListView();
+    if (deletedSelected || state.currentView === 'detail') {
+      showListView();
+    }
     // Sincroniza imediatamente com o Gist para persistir a exclusao remota
     hasPendingLocalChanges = true;
     syncWithGitHub(false);
@@ -980,6 +999,20 @@
     }
   }
 
+  function setCardAction(noteId) {
+    state.actionNoteId = noteId || null;
+    if (!dom.notesList) return;
+    const cards = dom.notesList.querySelectorAll('.note-card');
+    for (const c of cards) {
+      const isTarget = Boolean(state.actionNoteId) && c.dataset.noteId === state.actionNoteId;
+      c.classList.toggle('note-card-actions-open', isTarget);
+      const delBtn = c.querySelector('.note-card-delete-btn');
+      if (delBtn) {
+        delBtn.classList.toggle('hidden', !isTarget);
+      }
+    }
+  }
+
   function renderNotesList() {
     const container = dom.notesList;
     container.innerHTML = '';
@@ -1016,32 +1049,134 @@
     }
 
     for (const note of list) {
+      const isActionOpen = note.id === state.actionNoteId;
       const card = document.createElement('div');
-      card.className = 'note-card ' + (note.id === state.selectedId ? 'active' : '');
-      card.onclick = () => {
-        state.selectedId = note.id;
-        state.viewMode = 'reading';
-        showDetailView();
-      };
+      card.className = 'note-card' + (note.id === state.selectedId ? ' active' : '') + (isActionOpen ? ' note-card-actions-open' : '');
+      card.dataset.noteId = note.id;
 
       const dateStr = formatDate(note.updated_at || note.created_at);
       const snippet = (note.body || '').trim().replace(/^#+\s*/g, '').slice(0, 120);
 
       const validTags = (note.tags || []).map(t => cleanTag(t)).filter(Boolean);
       card.innerHTML = `
-        <div class="note-card-header">
-          <div class="note-card-title">
-            ${note.pinned ? '<span class="note-card-pin">PIN</span>' : ''}
-            <span>${escapeHtml(note.title || 'Nova Nota')}</span>
+        <div class="note-card-content">
+          <div class="note-card-header">
+            <div class="note-card-title">
+              ${note.pinned ? '<span class="note-card-pin">PIN</span>' : ''}
+              <span>${escapeHtml(note.title || 'Nova Nota')}</span>
+            </div>
+            <span class="note-card-date">${dateStr}</span>
           </div>
-          <span class="note-card-date">${dateStr}</span>
+          ${validTags.length > 0 ? `
+            <div class="note-card-tags">
+              ${validTags.map(t => `<span class="note-card-tag">${escapeHtml(t)}</span>`).join('')}
+            </div>
+          ` : ''}
         </div>
-        ${validTags.length > 0 ? `
-          <div class="note-card-tags">
-            ${validTags.map(t => `<span class="note-card-tag">${escapeHtml(t)}</span>`).join('')}
-          </div>
-        ` : ''}
+        <button type="button" class="btn btn-icon note-card-delete-btn${isActionOpen ? '' : ' hidden'}" title="Excluir nota" aria-label="Excluir nota">
+          <svg class="icon-svg" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg>
+        </button>
       `;
+
+      let longPressTimer = null;
+      let startX = 0;
+      let startY = 0;
+      let suppressClick = false;
+
+      const cancelLongPress = () => {
+        if (longPressTimer) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+      };
+
+      const startLongPress = (x, y) => {
+        cancelLongPress();
+        startX = x;
+        startY = y;
+        suppressClick = false;
+        longPressTimer = setTimeout(() => {
+          longPressTimer = null;
+          suppressClick = true;
+          lastLongPressTime = Date.now();
+          setCardAction(note.id);
+        }, LONG_PRESS_MS);
+      };
+
+      const moveLongPress = (x, y) => {
+        if (!longPressTimer) return;
+        if (Math.abs(x - startX) > LONG_PRESS_MOVE_THRESHOLD || Math.abs(y - startY) > LONG_PRESS_MOVE_THRESHOLD) {
+          cancelLongPress();
+        }
+      };
+
+      if ('PointerEvent' in window) {
+        card.addEventListener('pointerdown', (e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          if (e.target.closest('.note-card-delete-btn')) return;
+          startLongPress(e.clientX, e.clientY);
+        });
+        card.addEventListener('pointermove', (e) => {
+          moveLongPress(e.clientX, e.clientY);
+        });
+        card.addEventListener('pointerup', cancelLongPress);
+        card.addEventListener('pointercancel', cancelLongPress);
+        card.addEventListener('pointerleave', (e) => {
+          if (e.pointerType === 'mouse') cancelLongPress();
+        });
+      } else {
+        card.addEventListener('touchstart', (e) => {
+          if (e.target.closest('.note-card-delete-btn') || e.touches.length !== 1) return;
+          startLongPress(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: true });
+        card.addEventListener('touchmove', (e) => {
+          if (e.touches.length === 1) {
+            moveLongPress(e.touches[0].clientX, e.touches[0].clientY);
+          }
+        }, { passive: true });
+        card.addEventListener('touchend', cancelLongPress);
+        card.addEventListener('touchcancel', cancelLongPress);
+        card.addEventListener('mousedown', (e) => {
+          if (e.button !== 0 || e.target.closest('.note-card-delete-btn')) return;
+          startLongPress(e.clientX, e.clientY);
+        });
+        card.addEventListener('mousemove', (e) => {
+          moveLongPress(e.clientX, e.clientY);
+        });
+        card.addEventListener('mouseup', cancelLongPress);
+        card.addEventListener('mouseleave', cancelLongPress);
+      }
+
+      card.addEventListener('contextmenu', (e) => e.preventDefault());
+
+      card.onclick = () => {
+        if (suppressClick) {
+          suppressClick = false;
+          return;
+        }
+        if (state.actionNoteId === note.id) {
+          setCardAction(null);
+          return;
+        }
+        if (state.actionNoteId) {
+          setCardAction(null);
+        }
+        state.selectedId = note.id;
+        state.viewMode = 'reading';
+        showDetailView();
+      };
+
+      const deleteBtn = card.querySelector('.note-card-delete-btn');
+      if (deleteBtn) {
+        const stopProp = (e) => e.stopPropagation();
+        deleteBtn.addEventListener('pointerdown', stopProp);
+        deleteBtn.addEventListener('touchstart', stopProp, { passive: true });
+        deleteBtn.addEventListener('mousedown', stopProp);
+        deleteBtn.onclick = (e) => {
+          e.stopPropagation();
+          openDeleteModal(note.id);
+        };
+      }
 
       container.appendChild(card);
     }
@@ -1202,6 +1337,7 @@
   }
 
   function showDetailView() {
+    setCardAction(null);
     state.currentView = 'detail';
     dom.viewList.classList.add('hidden');
     dom.viewDetail.classList.remove('hidden');
@@ -1327,15 +1463,33 @@
     // Detail events
     dom.noteTextarea.onkeydown = handleTextareaKeydown;
     dom.noteTextarea.oninput = onBodyChange;
-    dom.btnDeleteNote.onclick = openDeleteModal;
+    dom.btnDeleteNote.onclick = () => openDeleteModal(state.selectedId);
     if (dom.btnCloseDelete) dom.btnCloseDelete.onclick = closeDeleteModal;
     if (dom.btnCancelDelete) dom.btnCancelDelete.onclick = closeDeleteModal;
-    if (dom.btnConfirmDelete) dom.btnConfirmDelete.onclick = confirmDeleteCurrentNote;
+    if (dom.btnConfirmDelete) dom.btnConfirmDelete.onclick = confirmDeleteNote;
     if (dom.modalDelete) {
       dom.modalDelete.onclick = (e) => {
         if (e.target === dom.modalDelete) closeDeleteModal();
       };
     }
+
+    document.addEventListener('click', (e) => {
+      if (!state.actionNoteId) return;
+      if (Date.now() - lastLongPressTime < 400) return;
+      if (e.target.closest('.note-card')) return;
+      if (dom.modalDelete && !dom.modalDelete.classList.contains('hidden')) return;
+      setCardAction(null);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (dom.modalDelete && !dom.modalDelete.classList.contains('hidden')) {
+          closeDeleteModal();
+        } else if (state.actionNoteId) {
+          setCardAction(null);
+        }
+      }
+    });
     dom.btnPinNote.onclick = togglePinCurrentNote;
 
     dom.btnModeRead.onclick = () => {

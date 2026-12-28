@@ -260,12 +260,29 @@ html, body {
   background: var(--bg);
   cursor: pointer;
   display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.note-card.active,
+.note-card.note-card-actions-open {
+  border-width: 2px;
+  padding: 7px 9px;
+}
+
+.note-card-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   flex-direction: column;
 }
 
-.note-card.active {
-  border-width: 2px;
-  padding: 7px 9px;
+.note-card-delete-btn {
+  flex-shrink: 0;
 }
 
 .note-card-header {
